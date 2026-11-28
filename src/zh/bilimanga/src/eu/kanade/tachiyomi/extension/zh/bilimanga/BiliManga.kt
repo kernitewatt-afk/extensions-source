@@ -371,7 +371,7 @@ abstract class BiliManga :
             }
             if (pos < s.length && s[pos] == '(') {
                 pos++
-                val v = parseExpr()
+                val v = expr()
                 if (pos < s.length && s[pos] == ')') {
                     pos++
                 }
