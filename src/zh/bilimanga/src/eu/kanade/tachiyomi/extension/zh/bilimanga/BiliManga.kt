@@ -312,8 +312,9 @@ abstract class BiliManga :
     ): List<JieqiParams> {
         val results = mutableListOf<JieqiParams>()
         try {
-            val jsUrl = document.selectFirst("script[src*=chapterlog.js]")?.absUrl("src")?.takeIf { it.isNotBlank() }
+            val rawJsUrl = document.selectFirst("script[src*=chapterlog.js]")?.absUrl("src")?.takeIf { it.isNotBlank() }
                 ?: CHAPTERLOG_JS_REGEX.find(html)?.value
+            val jsUrl = rawJsUrl?.let { chapterUrl.toHttpUrl().resolve(it)?.toString() }
 
             if (!jsUrl.isNullOrBlank()) {
                 val cached = jieqiJsCache[jsUrl]
@@ -356,111 +357,7 @@ abstract class BiliManga :
         }
     }
 
-    private fun safeEvalArith(expr: String): Long {
-        val s = expr.replace(WHITESPACE_REGEX, "")
-        var pos = 0
-
-        fun parseFactor(): Long {
-            if (pos < s.length && s[pos] == '+') {
-                pos++
-                return parseFactor()
-            }
-            if (pos < s.length && s[pos] == '-') {
-                pos++
-                return -parseFactor()
-            }
-            if (pos < s.length && s[pos] == '(') {
-                pos++
-                val v = expr()
-                if (pos < s.length && s[pos] == ')') {
-                    pos++
-                }
-                return v
-            }
-            val match = ARITH_NUM_REGEX.find(s.substring(pos))
-                ?: throw IllegalArgumentException("Unexpected token at $pos in $s")
-            val token = match.value
-            pos += token.length
-            return if (token.startsWith("0x", ignoreCase = true)) {
-                token.substring(2).toLong(16)
-            } else {
-                token.toLong(10)
-            }
-        }
-
-        fun parseTerm(): Long {
-            var value = parseFactor()
-            while (pos < s.length && s[pos] == '*') {
-                pos++
-                value *= parseFactor()
-            }
-            return value
-        }
-
-        fun parseExpr(): Long {
-            var value = parseTerm()
-            while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
-                val op = s[pos++]
-                val rhs = parseTerm()
-                value = if (op == '+') value + rhs else value - rhs
-            }
-            return value
-        }
-
-        // Kotlin 區域函式相互呼叫需先宣告或改用成員/輔助物件；此處透過遞迴物件包裝避免前向參照問題
-        val parser = object {
-            fun expr(): Long {
-                var value = term()
-                while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
-                    val op = s[pos++]
-                    val rhs = term()
-                    value = if (op == '+') value + rhs else value - rhs
-                }
-                return value
-            }
-
-            fun term(): Long {
-                var value = factor()
-                while (pos < s.length && s[pos] == '*') {
-                    pos++
-                    value *= factor()
-                }
-                return value
-            }
-
-            fun factor(): Long {
-                if (pos < s.length && s[pos] == '+') {
-                    pos++
-                    return factor()
-                }
-                if (pos < s.length && s[pos] == '-') {
-                    pos++
-                    return -factor()
-                }
-                if (pos < s.length && s[pos] == '(') {
-                    pos++
-                    val v = expr()
-                    if (pos < s.length && s[pos] == ')') {
-                        pos++
-                    }
-                    return v
-                }
-                val match = ARITH_NUM_REGEX.find(s.substring(pos))
-                    ?: throw IllegalArgumentException("Unexpected token at $pos in $s")
-                val token = match.value
-                pos += token.length
-                return if (token.startsWith("0x", ignoreCase = true)) {
-                    token.substring(2).toLong(16)
-                } else {
-                    token.toLong(10)
-                }
-            }
-        }
-
-        val res = parser.expr()
-        require(pos == s.length) { "Trailing characters at $pos in $s" }
-        return res
-    }
+    private fun safeEvalArith(expr: String): Long = ArithParser(expr).parse()
 
     private fun jieqiHash(seed: Long, idx: Int, params: JieqiParams): Long {
         val xored = seed xor (idx.toLong() + params.hashXorAdd)
@@ -571,6 +468,64 @@ abstract class BiliManga :
 
     private fun String.toHalfWidthDigits() = map { if (it in '０'..'９') it - 65248 else it }.joinToString("")
 
+    private class ArithParser(expr: String) {
+        private val s = expr.replace(WHITESPACE_REGEX, "")
+        private var pos = 0
+
+        fun parse(): Long {
+            val res = expr()
+            require(pos == s.length) { "Trailing characters at $pos in $s" }
+            return res
+        }
+
+        private fun expr(): Long {
+            var value = term()
+            while (pos < s.length && (s[pos] == '+' || s[pos] == '-')) {
+                val op = s[pos++]
+                val rhs = term()
+                value = if (op == '+') value + rhs else value - rhs
+            }
+            return value
+        }
+
+        private fun term(): Long {
+            var value = factor()
+            while (pos < s.length && s[pos] == '*') {
+                pos++
+                value *= factor()
+            }
+            return value
+        }
+
+        private fun factor(): Long {
+            if (pos < s.length && s[pos] == '+') {
+                pos++
+                return factor()
+            }
+            if (pos < s.length && s[pos] == '-') {
+                pos++
+                return -factor()
+            }
+            if (pos < s.length && s[pos] == '(') {
+                pos++
+                val v = expr()
+                if (pos < s.length && s[pos] == ')') {
+                    pos++
+                }
+                return v
+            }
+            val match = ARITH_NUM_REGEX.find(s.substring(pos))
+                ?: throw IllegalArgumentException("Unexpected token at $pos in $s")
+            val token = match.value
+            pos += token.length
+            return if (token.startsWith("0x", ignoreCase = true)) {
+                token.substring(2).toLong(16)
+            } else {
+                token.toLong(10)
+            }
+        }
+    }
+
     private data class JieqiParams(
         val hashXorAdd: Long,
         val hashMul: Long,
@@ -594,8 +549,8 @@ abstract class BiliManga :
         private const val CAPTCHA_UNSOLVED = "無法自動識別搜尋驗證碼，請在 WebView 中搜尋一次並輸入驗證碼"
 
         private val CHAPTER_ID_REGEX = Regex("""chapterid\s*:\s*['"]?(\d+)['"]?""", RegexOption.IGNORE_CASE)
-        private val CHAPTER_URL_ID_REGEX = Regex("""/read/\d+/(\d+)\.html""", RegexOption.IGNORE_CASE)
-        private val CHAPTERLOG_JS_REGEX = Regex("""https?://[^"'\s]*chapterlog\.js[^"'\s]*""", RegexOption.IGNORE_CASE)
+        private val CHAPTER_URL_ID_REGEX = Regex("""/read/\d+/(\d+)(?:_\d+)?\.html""", RegexOption.IGNORE_CASE)
+        private val CHAPTERLOG_JS_REGEX = Regex("""(?:https?:)?//[^"'\s]*chapterlog\.js[^"'\s]*|/[^"'\s]*chapterlog\.js[^"'\s]*""", RegexOption.IGNORE_CASE)
         private val JS_HASH_REGEX = Regex("""var (\w+)=\(\w+\^\w+\+(\([^()]+\)|[^()]+)\)\*\(([^()]+)\);return\(\1\^\1>>>([^()]+)\)>>>""")
         private val JS_SEED_REGEX = Regex(""",(\w+)=([^,]+),\w+=\[\],(\w+)=Number\(\w+\)\*(\([^()]+\)|[^+()]+)\+([^,;]+),\w+=\3;""")
         private val JS_LCG_REGEX = Regex("""(\w+)=\(\1\*(\([^()]+\)|[^+()]+)\+(\([^()]+\)|[^()]+)\)%([^;]+);var \w+=Math\[""")
